@@ -2,7 +2,7 @@ import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 import './style.css';
-import { COLOR_ORDER, COURSE_PRESETS, DEEP_LINK_SCHEME, PLAYER_COLORS, SEAT_DEFS, SEATS } from './game/constants';
+import { COLOR_ORDER, COURSE_PRESETS, PLAYER_COLORS, PUBLIC_WEB_URL, SEAT_DEFS, SEATS } from './game/constants';
 import { GameEngine } from './game/engine';
 import { MultiplayerClient } from './net/multiplayer';
 import type {
@@ -119,6 +119,7 @@ class FartRaftApp {
     this.nameInput.value = this.myName;
     this.setupDeepLinks();
     this.setupKeyboardShortcuts();
+    this.setupGlobalTouchAndAudio();
   }
 
   private renderModeBadge(): void {
@@ -734,56 +735,137 @@ class FartRaftApp {
     window.setTimeout(() => this.showScreen('ended'), 750);
   }
 
+  private buildWebInviteUrl(code: string): string {
+    const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+    if (Capacitor.isNativePlatform()) {
+      const base = PUBLIC_WEB_URL.endsWith('/') ? PUBLIC_WEB_URL : `${PUBLIC_WEB_URL}/`;
+      return `${base}?room=${cleanCode}`;
+    }
+    return `${window.location.origin}${window.location.pathname}?room=${cleanCode}`;
+  }
+
+  private async copyTextWithFallback(value: string): Promise<boolean> {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback
+      }
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
   private async shareRoomInvite(): Promise<void> {
     const code = this.mp.roomCode;
     if (!code) return;
-    const link = `${DEEP_LINK_SCHEME}${code}`;
-    const text = `Join my FartRaft 3D crew! Room code: ${code}\n${link}`;
+    const webUrl = this.buildWebInviteUrl(code);
+    const text = `Join my FartRaft 3D crew! Room code: ${code}`;
+
     try {
       if (Capacitor.isNativePlatform()) {
         await Share.share({
           title: 'FartRaft 3D Invite',
-          text,
-          url: link,
+          text: `${text}\n${webUrl}`,
+          url: webUrl,
           dialogTitle: 'Invite friends to FartRaft 3D',
         });
-      } else if (navigator.share) {
-        await navigator.share({ title: 'FartRaft 3D Invite', text });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(link);
-        this.showToast(`Invite copied: ${link}`);
-      } else {
-        this.showToast(`Share link: ${link}`);
+        return;
       }
-    } catch {
-      // User dismissed share sheet
+
+      if (typeof navigator.share === 'function') {
+        await navigator.share({
+          title: 'FartRaft 3D Invite',
+          text,
+          url: webUrl,
+        });
+        return;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      // Non-abort share failure — fall back to clipboard copy below
     }
+
+    const copied = await this.copyTextWithFallback(webUrl);
+    this.showToast(copied ? 'Link copied!' : `Invite: ${webUrl}`);
   }
 
   private setupDeepLinks(): void {
-    const handleUrl = (urlStr: string | undefined) => {
+    const joinFromCode = (raw: string | undefined) => {
+      if (!raw) return;
+      const code = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+      if (code.length < 4) return;
+      this.joinInput.value = code;
+      if (this.mp.onlineAvailable) {
+        void this.attemptJoinRoom(code);
+      } else {
+        this.joinDrawer.classList.remove('hidden');
+        this.joinError.textContent = `Invite link detected for room ${code}. Configure Firebase in .env to connect!`;
+      }
+    };
+
+    const handleDeepLinkUrl = (urlStr: string | undefined) => {
       if (!urlStr) return;
       const match = urlStr.match(/fartraft:\/\/join\/([A-Za-z0-9]{4,6})/i);
-      if (match && match[1]) {
-        const code = match[1].toUpperCase();
-        this.joinInput.value = code;
-        if (this.mp.onlineAvailable) {
-          void this.attemptJoinRoom(code);
-        } else {
-          this.joinDrawer.classList.remove('hidden');
-          this.joinError.textContent = `Deep link received for ${code}. Configure Firebase in .env to connect!`;
-        }
+      if (match?.[1]) {
+        joinFromCode(match[1]);
+        return;
+      }
+      try {
+        const parsed = new URL(urlStr);
+        const qp = parsed.searchParams.get('room');
+        if (qp) joinFromCode(qp);
+      } catch {
+        // Ignore malformed deep links
       }
     };
 
     if (Capacitor.isNativePlatform()) {
-      void App.getLaunchUrl().then((launch) => handleUrl(launch?.url));
-      void App.addListener('appUrlOpen', (event) => handleUrl(event.url));
+      void App.getLaunchUrl().then((launch) => handleDeepLinkUrl(launch?.url));
+      void App.addListener('appUrlOpen', (event) => handleDeepLinkUrl(event.url));
     }
 
-    // Also support ?room=CODE query parameter in web preview
-    const qp = new URLSearchParams(window.location.search).get('room');
-    if (qp) handleUrl(`${DEEP_LINK_SCHEME}${qp}`);
+    // Auto-join from web HTTPS share links: ?room=CODE
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomParam = urlParams.get('room');
+    if (roomParam) {
+      joinFromCode(roomParam);
+      urlParams.delete('room');
+      const nextQuery = urlParams.toString();
+      const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }
+
+  private setupGlobalTouchAndAudio(): void {
+    // Unlock Web Audio on the user's very first interaction (required for iOS Safari)
+    const unlockOnce = () => {
+      this.engine.audio.unlock();
+    };
+    for (const evt of ['pointerdown', 'touchstart', 'mousedown'] as const) {
+      document.addEventListener(evt, unlockOnce, { capture: true, passive: true, once: true });
+    }
+
+    // Prevent accidental iOS Safari pinch-zoom gestures during frantic multi-touch play
+    const preventZoom = (e: Event) => {
+      e.preventDefault();
+    };
+    document.addEventListener('gesturestart', preventZoom, { passive: false });
+    document.addEventListener('gesturechange', preventZoom, { passive: false });
+    el('game-canvas').addEventListener('touchmove', preventZoom, { passive: false });
   }
 
   private setupKeyboardShortcuts(): void {

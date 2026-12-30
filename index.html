@@ -4,8 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="description" content="FartRaft 3D — chaotic 4-player low-poly river rafting party game built with Three.js, Firebase, and Capacitor." />
+    <meta name="theme-color" content="#0b2535" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="FartRaft 3D" />
     <title>FartRaft 3D</title>
+    <link rel="manifest" href="./manifest.json" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
@@ -50,7 +57,7 @@
           <p id="join-error" class="form-error"></p>
         </div>
 
-        <p class="home-hint">Deep links: <code>fartraft://join/CODE</code> · Tap for toot, hold to blast!</p>
+        <p class="home-hint">Cross-play links: <code>?room=CODE</code> · <code>fartraft://join/CODE</code></p>
       </div>
     </section>
 

@@ -1,0 +1,19 @@
+{
+  "name": "FartRaft 3D",
+  "short_name": "FartRaft 3D",
+  "description": "Chaotic 4-player low-poly river rafting party game with cross-platform multiplayer.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "theme_color": "#0b2535",
+  "background_color": "#0b2535",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

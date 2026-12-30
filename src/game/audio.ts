@@ -17,6 +17,7 @@ export class AudioManager {
   private masterGain: GainNode | null = null;
   private buffers = new Map<AudioClipName, AudioBuffer>();
   private loadStarted = false;
+  private unlockedSilent = false;
   private noiseBuffer: AudioBuffer | null = null;
   public muted = false;
 
@@ -33,6 +34,20 @@ export class AudioManager {
 
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
+    }
+
+    // Play a 1-sample silent buffer once so iOS Safari reliably unlocks Web Audio output
+    if (!this.unlockedSilent) {
+      this.unlockedSilent = true;
+      try {
+        const silent = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+        const src = this.ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(this.ctx.destination);
+        src.start(0);
+      } catch {
+        // Ignore if context is not yet writable
+      }
     }
 
     if (!this.loadStarted) {

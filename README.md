@@ -139,3 +139,18 @@ cd android && ./gradlew assembleDebug
 ```
 
 Output APK: `android/app/build/outputs/apk/debug/app-debug.apk`
+
+---
+
+## Enabling GitHub Pages Cross-Play
+
+The exact same Vite + Three.js build deploys to GitHub Pages so players on **iOS Safari**, **Android Chrome**, and **Desktop** can join the same Firebase Realtime Database rooms as Android APK players:
+
+1. In your GitHub repository, open **Settings → Pages**.
+2. Under **Build and deployment → Source**, choose **GitHub Actions**.
+3. *(Optional, for online rooms)* Under **Settings → Secrets and variables → Actions**, add the 7 `VITE_FIREBASE_*` keys listed above. Without them, the web build still deploys cleanly in **Local 4-Corner Test Mode**.
+4. Push to `main` (or trigger `.github/workflows/deploy.yml` manually from the **Actions** tab). Your live web build will be published at:
+   `https://<username>.github.io/fartraft-3d/`
+5. Share invite links directly from any Lobby screen — web browsers share `?room=CODE` HTTPS links via `navigator.share` (with clipboard copy fallback), and the Android APK shares that same HTTPS URL alongside the 5-character room code so iPhone friends can tap straight into your lobby.
+6. On iPhone/Android browsers, use **Add to Home Screen** for full-screen PWA play (powered by `public/manifest.json` and Apple web-app meta tags).
+
