@@ -3,14 +3,19 @@ import { getDatabase, type Database } from 'firebase/database';
 
 const env = import.meta.env;
 
+const clean = (val: unknown): string =>
+  typeof val === 'string'
+    ? val.trim().replace(/^["']+|["',]+$/g, '')
+    : '';
+
 const firebaseConfig = {
-  apiKey: (env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() ?? '',
-  authDomain: (env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim() ?? '',
-  databaseURL: (env.VITE_FIREBASE_DATABASE_URL as string | undefined)?.trim() ?? '',
-  projectId: (env.VITE_FIREBASE_PROJECT_ID as string | undefined)?.trim() ?? '',
-  storageBucket: (env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined)?.trim() ?? '',
-  messagingSenderId: (env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined)?.trim() ?? '',
-  appId: (env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() ?? '',
+  apiKey: clean(env.VITE_FIREBASE_API_KEY),
+  authDomain: clean(env.VITE_FIREBASE_AUTH_DOMAIN),
+  databaseURL: clean(env.VITE_FIREBASE_DATABASE_URL).replace(/\/+$/, ''),
+  projectId: clean(env.VITE_FIREBASE_PROJECT_ID),
+  storageBucket: clean(env.VITE_FIREBASE_STORAGE_BUCKET),
+  messagingSenderId: clean(env.VITE_FIREBASE_MESSAGING_SENDER_ID),
+  appId: clean(env.VITE_FIREBASE_APP_ID),
 };
 
 /** True only when minimum required Firebase RTDB config keys are populated in `.env`. */

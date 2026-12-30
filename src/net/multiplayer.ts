@@ -79,7 +79,6 @@ export class MultiplayerClient {
     this.isHost = true;
     this.localSeat = 'S';
 
-    const roomRef = ref(this.db, `rooms/${code}`);
     const meta: RoomMeta = {
       code,
       hostId: this.playerId,
@@ -97,18 +96,25 @@ export class MultiplayerClient {
       joinedAt: Date.now(),
     };
 
-    await set(roomRef, {
-      meta,
-      members: {
-        [this.playerId]: hostMember,
-      },
-    });
+    try {
+      // Write leaf paths individually so granular RTDB rules (without .write on /rooms/$code) succeed
+      await set(ref(this.db, `rooms/${code}/meta`), meta);
+      await set(ref(this.db, `rooms/${code}/members/${this.playerId}`), hostMember);
+    } catch (err) {
+      this.roomCode = null;
+      this.isHost = false;
+      throw err;
+    }
 
     // Cleanly flag room closed / remove host presence on disconnect
-    const statusRef = ref(this.db, `rooms/${code}/meta/hostDisconnected`);
-    await onDisconnect(statusRef).set(true);
-    const memberRef = ref(this.db, `rooms/${code}/members/${this.playerId}`);
-    await onDisconnect(memberRef).remove();
+    try {
+      const statusRef = ref(this.db, `rooms/${code}/meta/hostDisconnected`);
+      await onDisconnect(statusRef).set(true);
+      const memberRef = ref(this.db, `rooms/${code}/members/${this.playerId}`);
+      await onDisconnect(memberRef).remove();
+    } catch {
+      // Non-fatal if browser blocks disconnect registration briefly
+    }
 
     this.subscribeRoom(code);
     return code;
@@ -228,7 +234,9 @@ export class MultiplayerClient {
 
   public async hostClearInputs(): Promise<void> {
     if (!this.db || !this.roomCode || !this.isHost) return;
-    await remove(ref(this.db, `rooms/${this.roomCode}/inputs`));
+    const db = this.db;
+    const code = this.roomCode;
+    await Promise.all(SEATS.map((seat) => remove(ref(db, `rooms/${code}/inputs/${seat}`))));
   }
 
   public queueFxEvent(event: Omit<FxEvent, 'seq'>): void {
@@ -284,10 +292,8 @@ export class MultiplayerClient {
       };
     }
 
-    void update(ref(this.db, `rooms/${this.roomCode}`), {
-      state: snap,
-      players: compactPlayers,
-    });
+    void set(ref(this.db, `rooms/${this.roomCode}/state`), snap);
+    void set(ref(this.db, `rooms/${this.roomCode}/players`), compactPlayers);
   }
 
   /** Called by Guests to push only their own input stream under `/rooms/<CODE>/inputs/<seat>`. */

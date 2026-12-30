@@ -183,7 +183,11 @@ class FartRaftApp {
         this.showToast(`Room ${code} created!`);
       } catch (err) {
         console.error(err);
-        this.showToast('Could not create room. Falling back to Local Mode.');
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const shortMsg = rawMsg.includes('PERMISSION_DENIED')
+          ? 'Firebase permission denied — check RTDB Rules'
+          : rawMsg.slice(0, 72);
+        this.showToast(`Room error: ${shortMsg}`);
       }
     });
 
