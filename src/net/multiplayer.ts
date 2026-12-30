@@ -53,7 +53,7 @@ export class MultiplayerClient {
   private db: Database | null = null;
   private unsubs: Unsubscribe[] = [];
   private lastBroadcastMs = 0;
-  private pendingFx: FxEvent | null = null;
+  private fxQueue: FxEvent[] = [];
   private fxSeq = 1;
 
   public readonly playerId: string;
@@ -200,17 +200,15 @@ export class MultiplayerClient {
         );
       }
     } else {
-      // Guests receive smooth authoritative raft snapshots & player state telemetry
+      // Guests receive atomic raft snapshots + compact player meters in one listener
       this.unsubs.push(
         onValue(ref(this.db, `rooms/${code}/state`), (snap) => {
           if (!snap.exists()) return;
-          this.callbacks.onSnapshot(snap.val() as NetworkRaftSnapshot);
-        }),
-      );
-      this.unsubs.push(
-        onValue(ref(this.db, `rooms/${code}/players`), (snap) => {
-          if (!snap.exists()) return;
-          this.callbacks.onRemotePlayers(snap.val() as Record<Seat, PlayerState>);
+          const val = snap.val() as NetworkRaftSnapshot;
+          if (val.players) {
+            this.callbacks.onRemotePlayers(val.players);
+          }
+          this.callbacks.onSnapshot(val);
         }),
       );
     }
@@ -240,16 +238,45 @@ export class MultiplayerClient {
   }
 
   public queueFxEvent(event: Omit<FxEvent, 'seq'>): void {
-    this.pendingFx = { ...event, seq: this.fxSeq++ };
+    this.fxQueue.push({ ...event, seq: this.fxSeq++ });
+    if (this.fxQueue.length > 8) {
+      this.fxQueue.shift();
+    }
   }
 
-  /** Called by Host every frame; rate-limited to ~22 Hz. */
+  /** Called by Host every frame; rate-limited to NET_BROADCAST_HZ, or immediate on new FX. */
   public maybeBroadcastState(raft: RaftState, players: Record<Seat, PlayerState>, courseId: number, courseSeed: number): void {
     if (!this.db || !this.roomCode || !this.isHost) return;
     const now = performance.now();
     const minInterval = 1000 / NET_BROADCAST_HZ;
-    if (now - this.lastBroadcastMs < minInterval && !this.pendingFx) return;
+    if (now - this.lastBroadcastMs < minInterval && this.fxQueue.length === 0) return;
     this.lastBroadcastMs = now;
+
+    const compactPlayers: Partial<Record<Seat, {
+      gas: number;
+      isCharging: boolean;
+      chargeLevel: number;
+      sputterLockout: number;
+      slapDisable: number;
+      slapCooldown: number;
+      slapsGiven: number;
+      slapsTaken: number;
+      fartsFired: number;
+    }>> = {};
+    for (const seat of SEATS) {
+      const p = players[seat];
+      compactPlayers[seat] = {
+        gas: Math.round(p.gas),
+        isCharging: p.isCharging,
+        chargeLevel: Number(p.chargeLevel.toFixed(2)),
+        sputterLockout: Number(p.sputterLockout.toFixed(2)),
+        slapDisable: Number(p.slapDisable.toFixed(2)),
+        slapCooldown: Number(p.slapCooldown.toFixed(2)),
+        slapsGiven: p.slapsGiven,
+        slapsTaken: p.slapsTaken,
+        fartsFired: p.fartsFired,
+      };
+    }
 
     const snap: NetworkRaftSnapshot = {
       x: Number(raft.x.toFixed(3)),
@@ -269,31 +296,16 @@ export class MultiplayerClient {
       damageFlash: Number(raft.damageFlash.toFixed(2)),
       wiggleTimer: Number(raft.wiggleTimer.toFixed(2)),
       sinkProgress: Number(raft.sinkProgress.toFixed(2)),
+      players: compactPlayers,
       timestamp: Date.now(),
     };
-    if (this.pendingFx) {
-      snap.fx = this.pendingFx;
-      this.pendingFx = null;
+    if (this.fxQueue.length > 0) {
+      snap.fxList = this.fxQueue.splice(0, this.fxQueue.length);
+      snap.fx = snap.fxList[snap.fxList.length - 1];
     }
 
-    const compactPlayers: Record<string, unknown> = {};
-    for (const seat of SEATS) {
-      const p = players[seat];
-      compactPlayers[seat] = {
-        gas: Math.round(p.gas),
-        isCharging: p.isCharging,
-        chargeLevel: Number(p.chargeLevel.toFixed(2)),
-        sputterLockout: Number(p.sputterLockout.toFixed(2)),
-        slapDisable: Number(p.slapDisable.toFixed(2)),
-        slapCooldown: Number(p.slapCooldown.toFixed(2)),
-        slapsGiven: p.slapsGiven,
-        slapsTaken: p.slapsTaken,
-        fartsFired: p.fartsFired,
-      };
-    }
-
+    // Single atomic RTDB write cuts network round-trips/overhead in half vs separate state + players sets
     void set(ref(this.db, `rooms/${this.roomCode}/state`), snap);
-    void set(ref(this.db, `rooms/${this.roomCode}/players`), compactPlayers);
   }
 
   /** Called by Guests to push only their own input stream under `/rooms/<CODE>/inputs/<seat>`. */
@@ -326,6 +338,6 @@ export class MultiplayerClient {
 
     this.roomCode = null;
     this.isHost = false;
-    this.pendingFx = null;
+    this.fxQueue = [];
   }
 }

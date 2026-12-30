@@ -169,6 +169,18 @@ export interface FxEvent {
   colorHex?: string;
 }
 
+export interface CompactPlayerState {
+  gas: number;
+  isCharging: boolean;
+  chargeLevel: number;
+  sputterLockout: number;
+  slapDisable: number;
+  slapCooldown: number;
+  slapsGiven: number;
+  slapsTaken: number;
+  fartsFired: number;
+}
+
 export interface NetworkRaftSnapshot {
   x: number;
   y: number;
@@ -188,6 +200,8 @@ export interface NetworkRaftSnapshot {
   wiggleTimer: number;
   sinkProgress: number;
   fx?: FxEvent;
+  fxList?: FxEvent[];
+  players?: Partial<Record<Seat, CompactPlayerState>>;
   timestamp: number;
 }
 

@@ -1,14 +1,23 @@
 import * as THREE from 'three';
 import type { CourseData, NetworkRaftSnapshot, PlayerState, RaftState, Seat } from '../types';
 import { AudioManager } from './audio';
-import { PHYSICS, SEATS } from './constants';
+import { PHYSICS, PLAYER_COLORS, SEATS } from './constants';
 import { buildCourse } from './courses';
 import { buildCourseWorld, createRaftRig, setCharacterColor, type RaftRig, type WorldRefs } from './models';
 import { ParticleSystem } from './particles';
-import { createInitialPlayers, createInitialRaft, stepSimulation, triggerSeatFart, triggerSeatSlap } from './physics';
+import {
+  createInitialPlayers,
+  createInitialRaft,
+  getSeatOutwardWorldDir,
+  getSeatWorldPos,
+  stepSimulation,
+  triggerSeatFart,
+  triggerSeatSlap,
+} from './physics';
 
 export interface EngineCallbacks {
   onHudTick: (raft: RaftState, players: Record<Seat, PlayerState>, course: CourseData) => void;
+  onNetTick?: (raft: RaftState, players: Record<Seat, PlayerState>, course: CourseData) => void;
   onFinish: (time: number, raft: RaftState, players: Record<Seat, PlayerState>) => void;
   onSink: (distance: number, raft: RaftState, players: Record<Seat, PlayerState>) => void;
   onFxBroadcast?: (fx: {
@@ -26,7 +35,7 @@ export interface EngineCallbacks {
 
 /**
  * Owns the Three.js scene, renderer, chase camera, water ripple animation,
- * particle system, and fixed-timestep 60 FPS loop (plus guest interpolation mode).
+ * particle system, and fixed-timestep 60 FPS loop (plus guest prediction & extrapolation).
  */
 export class GameEngine {
   private renderer: THREE.WebGLRenderer;
@@ -48,10 +57,14 @@ export class GameEngine {
   private hudTimer = 0;
   private shakeIntensity = 0;
   private runningMode: 'preview' | 'host' | 'guest' = 'preview';
+  private guestLocalSeat: Seat = 'S';
+  private suppressSelfFartUntil = 0;
+  private suppressSelfSlapUntil = 0;
 
   private camPos = new THREE.Vector3(0, 9.8, 12.2);
   private camLook = new THREE.Vector3(0, 0.2, -5.0);
   private targetSnapshot: NetworkRaftSnapshot | null = null;
+  private lastSnapshotReceivedMs = 0;
   private lastAppliedFxSeq = -1;
 
   constructor(private readonly container: HTMLElement, private readonly callbacks: EngineCallbacks) {
@@ -243,30 +256,104 @@ export class GameEngine {
     });
   }
 
+  public setGuestLocalSeat(seat: Seat): void {
+    this.guestLocalSeat = seat;
+  }
+
+  /** Instant 0ms local visual/audio feedback when a guest releases a fart. */
+  public predictGuestFart(seat: Seat, chargeLevelRaw: number): 'fart' | 'sputter' | 'blocked' {
+    this.audio.unlock();
+    const p = this.players[seat];
+    if (!p || this.raft.status !== 'playing') return 'blocked';
+    if (p.sputterLockout > 0 || p.slapDisable > 0) return 'blocked';
+
+    const charge = Math.max(0, Math.min(1, chargeLevelRaw));
+    const pos = getSeatWorldPos(this.raft, seat);
+    const dir = getSeatOutwardWorldDir(this.raft, seat);
+
+    p.isCharging = false;
+    p.chargeLevel = 0;
+    this.suppressSelfFartUntil = performance.now() + 900;
+
+    if (p.gas < 4) {
+      p.gas = 0;
+      p.sputterLockout = PHYSICS.SPUTTER_LOCKOUT_SEC;
+      this.particles.emitSputter(pos, dir);
+      this.raftRig.characters[seat].wiggle = 1.0;
+      this.audio.play('sputter', 0.9);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.42);
+      return 'sputter';
+    }
+
+    const desiredCost = PHYSICS.GAS_TAP_COST + charge * (PHYSICS.GAS_MAX_COST - PHYSICS.GAS_TAP_COST);
+    p.gas = Math.max(0, p.gas - desiredCost);
+    const colorHex = PLAYER_COLORS[p.color].cloudHex;
+    this.particles.emitFart(pos, dir, colorHex, charge);
+    this.raftRig.characters[seat].squash = 1.0 + charge * 0.55;
+    this.audio.play(charge > 0.45 ? 'fart_long' : 'fart_short', 0.72 + charge * 0.35);
+    if (charge > 0.55) {
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.26 + charge * 0.34);
+    }
+    return 'fart';
+  }
+
+  /** Instant 0ms local visual/audio feedback when a guest slaps a teammate. */
+  public predictGuestSlap(attackerSeat: Seat, targetSeat: Seat): void {
+    this.audio.unlock();
+    const attacker = this.players[attackerSeat];
+    if (!attacker || attacker.slapCooldown > 0 || this.raft.status !== 'playing') return;
+    attacker.slapCooldown = PHYSICS.SLAP_COOLDOWN_SEC;
+    this.suppressSelfSlapUntil = performance.now() + 900;
+    const pos = getSeatWorldPos(this.raft, targetSeat);
+    this.particles.emitSlap(pos);
+    this.raftRig.characters[targetSeat].wiggle = 1.4;
+    this.audio.play('slap', 0.95);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 0.32);
+  }
+
+  private playRemoteFx(fx: NonNullable<NetworkRaftSnapshot['fx']>): void {
+    const now = performance.now();
+    // Skip echoing back an event this guest already predicted locally in 0ms
+    if (this.runningMode === 'guest' && fx.seat === this.guestLocalSeat) {
+      if ((fx.type === 'fart' || fx.type === 'sputter') && now < this.suppressSelfFartUntil) {
+        return;
+      }
+      if (fx.type === 'slap' && now < this.suppressSelfSlapUntil) {
+        return;
+      }
+    }
+
+    if (fx.type === 'fart') {
+      this.particles.emitFart([fx.x, fx.y, fx.z], [fx.dirX ?? 0, fx.dirZ ?? 1], fx.colorHex ?? '#84f56a', fx.power ?? 0.3);
+      if (fx.seat) this.raftRig.characters[fx.seat].squash = 1.0 + (fx.power ?? 0.3) * 0.5;
+      this.audio.play((fx.power ?? 0) > 0.45 ? 'fart_long' : 'fart_short', 0.78);
+      if ((fx.power ?? 0) > 0.55) this.shakeIntensity = Math.max(this.shakeIntensity, 0.35);
+    } else if (fx.type === 'sputter') {
+      this.particles.emitSputter([fx.x, fx.y, fx.z], [fx.dirX ?? 0, fx.dirZ ?? 1]);
+      if (fx.seat) this.raftRig.characters[fx.seat].wiggle = 1.0;
+      this.audio.play('sputter', 0.9);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.4);
+    } else if (fx.type === 'slap') {
+      this.particles.emitSlap([fx.x, fx.y, fx.z]);
+      if (fx.seat) this.raftRig.characters[fx.seat].wiggle = 1.4;
+      this.audio.play('slap', 0.95);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.3);
+    } else if (fx.type === 'hit') {
+      this.particles.emitSplash([fx.x, fx.y, fx.z], 1.15);
+      this.audio.play('splash', 0.9);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.55);
+    }
+  }
+
   public applyNetworkSnapshot(snap: NetworkRaftSnapshot): void {
     this.targetSnapshot = snap;
-    if (snap.fx && snap.fx.seq !== this.lastAppliedFxSeq) {
-      this.lastAppliedFxSeq = snap.fx.seq;
-      const fx = snap.fx;
-      if (fx.type === 'fart') {
-        this.particles.emitFart([fx.x, fx.y, fx.z], [fx.dirX ?? 0, fx.dirZ ?? 1], fx.colorHex ?? '#84f56a', fx.power ?? 0.3);
-        if (fx.seat) this.raftRig.characters[fx.seat].squash = 1.0 + (fx.power ?? 0.3) * 0.5;
-        this.audio.play((fx.power ?? 0) > 0.45 ? 'fart_long' : 'fart_short', 0.78);
-        if ((fx.power ?? 0) > 0.55) this.shakeIntensity = Math.max(this.shakeIntensity, 0.35);
-      } else if (fx.type === 'sputter') {
-        this.particles.emitSputter([fx.x, fx.y, fx.z], [fx.dirX ?? 0, fx.dirZ ?? 1]);
-        if (fx.seat) this.raftRig.characters[fx.seat].wiggle = 1.0;
-        this.audio.play('sputter', 0.9);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.4);
-      } else if (fx.type === 'slap') {
-        this.particles.emitSlap([fx.x, fx.y, fx.z]);
-        if (fx.seat) this.raftRig.characters[fx.seat].wiggle = 1.4;
-        this.audio.play('slap', 0.95);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.3);
-      } else if (fx.type === 'hit') {
-        this.particles.emitSplash([fx.x, fx.y, fx.z], 1.15);
-        this.audio.play('splash', 0.9);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.55);
+    this.lastSnapshotReceivedMs = performance.now();
+
+    const list = snap.fxList && snap.fxList.length > 0 ? snap.fxList : snap.fx ? [snap.fx] : [];
+    for (const fx of list) {
+      if (fx.seq > this.lastAppliedFxSeq) {
+        this.lastAppliedFxSeq = fx.seq;
+        this.playRemoteFx(fx);
       }
     }
   }
@@ -303,16 +390,24 @@ export class GameEngine {
           });
           this.accumulator -= PHYSICS.FIXED_DT;
         }
+        // Flush network state immediately on FX events or at NET_BROADCAST_HZ without waiting for HUD tick
+        this.callbacks.onNetTick?.(this.raft, this.players, this.course);
       } else if (this.runningMode === 'guest' && this.targetSnapshot) {
         const s = this.targetSnapshot;
-        const alpha = 1 - Math.exp(-16 * rawDt);
-        this.raft.x += (s.x - this.raft.x) * alpha;
+        // Dead-reckoning extrapolation up to 180ms ahead using host velocity so guests don't trail behind
+        const extrapSec = Math.min(0.18, Math.max(0, (nowMs - this.lastSnapshotReceivedMs) / 1000));
+        const targetX = s.x + s.vx * extrapSec;
+        const targetZ = s.z + s.vz * extrapSec;
+        const targetYaw = s.yaw + s.yawVelocity * extrapSec;
+
+        const alpha = 1 - Math.exp(-18 * rawDt);
+        this.raft.x += (targetX - this.raft.x) * alpha;
         this.raft.y += (s.y - this.raft.y) * alpha;
-        this.raft.z += (s.z - this.raft.z) * alpha;
+        this.raft.z += (targetZ - this.raft.z) * alpha;
         this.raft.vx = s.vx;
         this.raft.vz = s.vz;
         // Shortest-angle yaw lerp
-        let dyaw = s.yaw - this.raft.yaw;
+        let dyaw = targetYaw - this.raft.yaw;
         while (dyaw > Math.PI) dyaw -= Math.PI * 2;
         while (dyaw < -Math.PI) dyaw += Math.PI * 2;
         this.raft.yaw += dyaw * alpha;
@@ -320,11 +415,25 @@ export class GameEngine {
         this.raft.roll += (s.roll - this.raft.roll) * alpha;
         this.raft.yawVelocity = s.yawVelocity;
         this.raft.hp = s.hp;
-        this.raft.elapsedTime = s.elapsedTime;
+        this.raft.elapsedTime = s.elapsedTime + extrapSec;
         this.raft.damageFlash = s.damageFlash;
         this.raft.wiggleTimer = s.wiggleTimer;
         this.raft.sinkProgress = s.sinkProgress;
         this.raft.distanceTraveled = Math.max(this.raft.distanceTraveled, Math.max(0, -this.raft.z));
+
+        // Advance guest's own local charge meter & cooldowns smoothly at 60 FPS
+        const localP = this.players[this.guestLocalSeat];
+        if (localP && s.status === 'playing') {
+          localP.slapCooldown = Math.max(0, localP.slapCooldown - rawDt);
+          localP.slapDisable = Math.max(0, localP.slapDisable - rawDt);
+          if (localP.sputterLockout > 0) {
+            localP.sputterLockout = Math.max(0, localP.sputterLockout - rawDt);
+          } else if (localP.isCharging && localP.slapDisable <= 0) {
+            localP.chargeLevel = Math.min(1, localP.chargeLevel + rawDt / PHYSICS.CHARGE_TIME_SEC);
+          } else {
+            localP.gas = Math.min(PHYSICS.GAS_MAX, localP.gas + PHYSICS.GAS_RECHARGE_PER_SEC * rawDt);
+          }
+        }
 
         const prevStatus = this.raft.status;
         this.raft.status = s.status;
@@ -336,7 +445,7 @@ export class GameEngine {
           this.callbacks.onSink(this.raft.distanceTraveled, this.raft, this.players);
         }
 
-        // Sync moving logs deterministically using host elapsedTime
+        // Sync moving logs deterministically using host elapsedTime + extrapSec
         for (const log of this.course.logs) {
           log.currentX = log.baseX + Math.sin(this.raft.elapsedTime * log.speed + log.phase) * log.amplitude;
         }

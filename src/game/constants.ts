@@ -189,7 +189,7 @@ export const COURSE_PRESETS: CoursePreset[] = [
   },
 ];
 
-export const NET_BROADCAST_HZ = 22;
+export const NET_BROADCAST_HZ = 30;
 export const DEEP_LINK_SCHEME = 'fartraft://join/';
 export const PUBLIC_WEB_URL =
   ((import.meta.env.VITE_PUBLIC_WEB_URL as string | undefined)?.trim()) ||

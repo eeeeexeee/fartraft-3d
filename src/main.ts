@@ -40,6 +40,7 @@ class FartRaftApp {
   private lastSlapSeqBySeat: Record<Seat, number> = { N: 0, E: 0, S: 0, W: 0 };
   private guestBurstSeq = 0;
   private guestSlapSeq = 0;
+  private guestMeterLockUntil = 0;
   private toastTimer: number | null = null;
   private alertTimer: number | null = null;
 
@@ -89,6 +90,11 @@ class FartRaftApp {
 
     this.engine = new GameEngine(el('game-canvas'), {
       onHudTick: (raft, players, course) => this.handleHudTick(raft, players, course),
+      onNetTick: (raft, players, course) => {
+        if (this.gameMode === 'online' && this.mp.isHost && this.screen === 'playing') {
+          this.mp.maybeBroadcastState(raft, players, course.preset.id, course.seed);
+        }
+      },
       onFinish: (time, raft, players) => this.handleRaceEnd('finished', time, raft, players),
       onSink: (distance, raft, players) => this.handleRaceEnd('sunk', distance, raft, players),
       onFxBroadcast: (fx) => {
@@ -313,7 +319,9 @@ class FartRaftApp {
         const res = this.engine.fireFart(seat, chargeLevel);
         if (res === 'sputter') this.showHudAlert('SPUTTER! 1.5s LOCKOUT');
       } else {
-        this.engine.setCharging(seat, false);
+        const res = this.engine.predictGuestFart(seat, chargeLevel);
+        if (res === 'sputter') this.showHudAlert('SPUTTER! 1.5s LOCKOUT');
+        this.guestMeterLockUntil = performance.now() + 450;
         this.guestBurstSeq += 1;
         this.pushGuestInput(seat, false, chargeLevel, true, null);
       }
@@ -331,8 +339,13 @@ class FartRaftApp {
         const target = this.engine.fireSlap(seat);
         if (target) this.showHudAlert(`SLAPPED ${SEAT_DEFS[target].label.toUpperCase()}!`);
       } else {
-        this.guestSlapSeq += 1;
+        const attacker = this.engine.players[seat];
+        if (!attacker || attacker.slapCooldown > 0) return;
         const target = SEAT_DEFS[seat].adjacent[0];
+        this.engine.predictGuestSlap(seat, target);
+        this.showHudAlert(`SLAPPED ${SEAT_DEFS[target].label.toUpperCase()}!`);
+        this.guestMeterLockUntil = performance.now() + 450;
+        this.guestSlapSeq += 1;
         this.pushGuestInput(seat, false, 0, false, target);
       }
     });
@@ -590,6 +603,7 @@ class FartRaftApp {
 
   private enterOnlineGameplayAsGuest(): void {
     this.engine.setMode('guest');
+    this.engine.setGuestLocalSeat(this.mp.localSeat);
     this.engine.resetRace(this.selectedCourseId, this.selectedSeed, this.buildPlayerOverridesFromMembers());
     this.hudRoomBadge.textContent = `ROOM ${this.mp.roomCode}`;
     this.hudOnline.classList.remove('hidden');
@@ -616,18 +630,33 @@ class FartRaftApp {
   }
 
   private applyRemotePlayerMeters(remote: Partial<Record<Seat, Partial<PlayerState>>>): void {
+    const now = performance.now();
+    const protectLocal = this.gameMode === 'online' && !this.mp.isHost;
     for (const seat of SEATS) {
-      if (remote[seat]) {
-        Object.assign(this.engine.players[seat], remote[seat]);
+      const incoming = remote[seat];
+      if (!incoming) continue;
+      const target = this.engine.players[seat];
+      if (!target) continue;
+
+      if (protectLocal && seat === this.mp.localSeat) {
+        // Keep slaps/stats authoritative, but avoid snapping active charge or recent prediction backward
+        target.slapsGiven = incoming.slapsGiven ?? target.slapsGiven;
+        target.slapsTaken = incoming.slapsTaken ?? target.slapsTaken;
+        target.fartsFired = incoming.fartsFired ?? target.fartsFired;
+        target.slapDisable = incoming.slapDisable ?? target.slapDisable;
+        if (!target.isCharging && now >= this.guestMeterLockUntil) {
+          target.gas = incoming.gas ?? target.gas;
+          target.sputterLockout = incoming.sputterLockout ?? target.sputterLockout;
+          target.slapCooldown = incoming.slapCooldown ?? target.slapCooldown;
+        }
+        continue;
       }
+
+      Object.assign(target, incoming);
     }
   }
 
   private handleHudTick(raft: RaftState, players: Record<Seat, PlayerState>, course: CourseData): void {
-    if (this.gameMode === 'online' && this.mp.isHost && this.screen === 'playing') {
-      this.mp.maybeBroadcastState(raft, players, course.preset.id, course.seed);
-    }
-
     if (this.screen !== 'playing') return;
 
     // Hearts
@@ -895,6 +924,9 @@ class FartRaftApp {
       held.add(e.code);
       this.engine.audio.unlock();
       this.engine.setCharging(seat, true);
+      if (this.gameMode === 'online' && !this.mp.isHost && seat === this.mp.localSeat) {
+        this.pushGuestInput(seat, true, 0.1, false, null);
+      }
     });
 
     window.addEventListener('keyup', (e) => {
@@ -906,7 +938,8 @@ class FartRaftApp {
       if (this.gameMode === 'local' || this.mp.isHost) {
         this.engine.fireFart(seat, charge);
       } else {
-        this.engine.setCharging(seat, false);
+        this.engine.predictGuestFart(seat, charge);
+        this.guestMeterLockUntil = performance.now() + 450;
         this.guestBurstSeq += 1;
         this.pushGuestInput(seat, false, charge, true, null);
       }
