@@ -18,6 +18,9 @@ export interface CharacterRig {
   chargeGlow: THREE.Mesh;
   chargeGlowMat: THREE.MeshBasicMaterial;
   stunStars: THREE.Group;
+  youRing: THREE.Mesh;
+  youRingMat: THREE.MeshBasicMaterial;
+  youMarker: THREE.Sprite;
 }
 
 export interface RaftRig {
@@ -227,8 +230,8 @@ function createCharacterRig(seat: Seat): CharacterRig {
     bodyPivot.add(blush);
   }
 
-  // Little sprout/tuft hat accent on top of head for silhouette charm
-  const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.22, 5), makeLowPolyMat(colorDef.num, 0.45, 0));
+  // Little sprout/tuft hat accent on top of head sharing bodyMat so custom colors tint the whole character
+  const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.22, 5), bodyMat);
   tuft.position.set(0, 0.98, 0.08);
   tuft.rotation.x = -0.2;
   bodyPivot.add(tuft);
@@ -271,6 +274,24 @@ function createCharacterRig(seat: Seat): CharacterRig {
   }
   bodyPivot.add(stunStars);
 
+  // Local player highlight: glowing golden ring on deck + crisp billboard "YOU ▼" sprite
+  const youRingMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.95,
+    side: THREE.DoubleSide,
+  });
+  const youRing = new THREE.Mesh(new THREE.RingGeometry(0.49, 0.68, 20), youRingMat);
+  youRing.rotation.x = -Math.PI / 2;
+  youRing.position.set(0, 0.015, 0.05);
+  youRing.visible = false;
+  root.add(youRing);
+
+  const youMarker = createYouMarkerSprite();
+  youMarker.position.set(0, 1.62, 0.08);
+  youMarker.visible = false;
+  root.add(youMarker);
+
   return {
     seat,
     root,
@@ -287,7 +308,55 @@ function createCharacterRig(seat: Seat): CharacterRig {
     chargeGlow,
     chargeGlowMat,
     stunStars,
+    youRing,
+    youRingMat,
+    youMarker,
   };
+}
+
+function createYouMarkerSprite(): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 256, 128);
+    // Pill badge
+    ctx.fillStyle = '#ffd23f';
+    ctx.strokeStyle = '#102330';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.roundRect(38, 12, 180, 68, 34);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pointer triangle
+    ctx.beginPath();
+    ctx.moveTo(106, 76);
+    ctx.lineTo(150, 76);
+    ctx.lineTo(128, 114);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Re-fill pill bottom seam cleanly
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillRect(104, 68, 48, 14);
+
+    // Bold label
+    ctx.fillStyle = '#102330';
+    ctx.font = '900 44px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('YOU', 128, 47);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.38, 0.69, 1);
+  sprite.renderOrder = 20;
+  return sprite;
 }
 
 export function setCharacterColor(rig: CharacterRig, colorKey: PlayerColorKey): void {

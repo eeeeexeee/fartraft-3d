@@ -9,7 +9,7 @@ import {
   type Database,
   type Unsubscribe,
 } from 'firebase/database';
-import { NET_BROADCAST_HZ, ROOM_CODE_CHARS, SEATS } from '../game/constants';
+import { COLOR_ORDER, NET_BROADCAST_HZ, ROOM_CODE_CHARS, SEATS } from '../game/constants';
 import type {
   FxEvent,
   NetworkRaftSnapshot,
@@ -120,7 +120,7 @@ export class MultiplayerClient {
     return code;
   }
 
-  public async joinRoom(rawCode: string, name: string, color: PlayerColorKey): Promise<{ ok: boolean; reason?: string; seat?: Seat }> {
+  public async joinRoom(rawCode: string, name: string, preferredColor: PlayerColorKey): Promise<{ ok: boolean; reason?: string; seat?: Seat; color?: PlayerColorKey }> {
     if (!this.db) return { ok: false, reason: 'Firebase is not configured. Use Local 4-Corner Test Mode!' };
     const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
     if (code.length < 4) return { ok: false, reason: 'Enter a valid 5-character room code.' };
@@ -138,11 +138,18 @@ export class MultiplayerClient {
 
     const membersSnap = await get(ref(this.db, `rooms/${code}/members`));
     const members = (membersSnap.val() as Record<string, RoomMember> | null) ?? {};
-    const taken = new Set(Object.values(members).map((m) => m.seat));
-    const openSeat = SEATS.find((s) => !taken.has(s));
+    const memberValues = Object.values(members);
+    const takenSeats = new Set(memberValues.map((m) => m.seat));
+    const openSeat = SEATS.find((s) => !takenSeats.has(s));
     if (!openSeat) {
       return { ok: false, reason: `Room ${code} is already full (4/4).` };
     }
+
+    // Lock unique colors: keep preferredColor only if unselected, else pick the first remaining color
+    const takenColors = new Set(memberValues.map((m) => m.color));
+    const assignedColor = !takenColors.has(preferredColor)
+      ? preferredColor
+      : (COLOR_ORDER.find((c) => !takenColors.has(c)) ?? preferredColor);
 
     this.roomCode = code;
     this.isHost = false;
@@ -152,16 +159,20 @@ export class MultiplayerClient {
       id: this.playerId,
       name,
       seat: openSeat,
-      color,
+      color: assignedColor,
       isHost: false,
       joinedAt: Date.now(),
     };
     const memberRef = ref(this.db, `rooms/${code}/members/${this.playerId}`);
     await set(memberRef, member);
-    await onDisconnect(memberRef).remove();
+    try {
+      await onDisconnect(memberRef).remove();
+    } catch {
+      // Non-fatal
+    }
 
     this.subscribeRoom(code);
-    return { ok: true, seat: openSeat };
+    return { ok: true, seat: openSeat, color: assignedColor };
   }
 
   private subscribeRoom(code: string): void {
@@ -225,9 +236,11 @@ export class MultiplayerClient {
     await update(ref(this.db, `rooms/${this.roomCode}/meta`), { courseId, courseSeed });
   }
 
-  public async hostSetStatus(status: RoomStatus): Promise<void> {
+  public async hostSetStatus(status: RoomStatus, raceId?: number): Promise<void> {
     if (!this.db || !this.roomCode || !this.isHost) return;
-    await update(ref(this.db, `rooms/${this.roomCode}/meta`), { status });
+    const patch: Partial<RoomMeta> = { status };
+    if (raceId !== undefined) patch.raceId = raceId;
+    await update(ref(this.db, `rooms/${this.roomCode}/meta`), patch);
   }
 
   public async hostClearInputs(): Promise<void> {
@@ -237,6 +250,20 @@ export class MultiplayerClient {
     await Promise.all(SEATS.map((seat) => remove(ref(db, `rooms/${code}/inputs/${seat}`))));
   }
 
+  public async hostWriteFreshState(
+    raft: RaftState,
+    players: Record<Seat, PlayerState>,
+    courseId: number,
+    courseSeed: number,
+    raceId: number,
+  ): Promise<void> {
+    if (!this.db || !this.roomCode || !this.isHost) return;
+    this.fxQueue = [];
+    this.lastBroadcastMs = performance.now();
+    const snap = this.buildSnapshot(raft, players, courseId, courseSeed, raceId);
+    await set(ref(this.db, `rooms/${this.roomCode}/state`), snap);
+  }
+
   public queueFxEvent(event: Omit<FxEvent, 'seq'>): void {
     this.fxQueue.push({ ...event, seq: this.fxSeq++ });
     if (this.fxQueue.length > 8) {
@@ -244,14 +271,13 @@ export class MultiplayerClient {
     }
   }
 
-  /** Called by Host every frame; rate-limited to NET_BROADCAST_HZ, or immediate on new FX. */
-  public maybeBroadcastState(raft: RaftState, players: Record<Seat, PlayerState>, courseId: number, courseSeed: number): void {
-    if (!this.db || !this.roomCode || !this.isHost) return;
-    const now = performance.now();
-    const minInterval = 1000 / NET_BROADCAST_HZ;
-    if (now - this.lastBroadcastMs < minInterval && this.fxQueue.length === 0) return;
-    this.lastBroadcastMs = now;
-
+  private buildSnapshot(
+    raft: RaftState,
+    players: Record<Seat, PlayerState>,
+    courseId: number,
+    courseSeed: number,
+    raceId?: number,
+  ): NetworkRaftSnapshot {
     const compactPlayers: Partial<Record<Seat, {
       gas: number;
       isCharging: boolean;
@@ -297,13 +323,31 @@ export class MultiplayerClient {
       wiggleTimer: Number(raft.wiggleTimer.toFixed(2)),
       sinkProgress: Number(raft.sinkProgress.toFixed(2)),
       players: compactPlayers,
+      raceId,
       timestamp: Date.now(),
     };
     if (this.fxQueue.length > 0) {
       snap.fxList = this.fxQueue.splice(0, this.fxQueue.length);
       snap.fx = snap.fxList[snap.fxList.length - 1];
     }
+    return snap;
+  }
 
+  /** Called by Host every frame; rate-limited to NET_BROADCAST_HZ, or immediate on new FX. */
+  public maybeBroadcastState(
+    raft: RaftState,
+    players: Record<Seat, PlayerState>,
+    courseId: number,
+    courseSeed: number,
+    raceId?: number,
+  ): void {
+    if (!this.db || !this.roomCode || !this.isHost) return;
+    const now = performance.now();
+    const minInterval = 1000 / NET_BROADCAST_HZ;
+    if (now - this.lastBroadcastMs < minInterval && this.fxQueue.length === 0) return;
+    this.lastBroadcastMs = now;
+
+    const snap = this.buildSnapshot(raft, players, courseId, courseSeed, raceId);
     // Single atomic RTDB write cuts network round-trips/overhead in half vs separate state + players sets
     void set(ref(this.db, `rooms/${this.roomCode}/state`), snap);
   }

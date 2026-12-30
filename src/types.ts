@@ -202,6 +202,7 @@ export interface NetworkRaftSnapshot {
   fx?: FxEvent;
   fxList?: FxEvent[];
   players?: Partial<Record<Seat, CompactPlayerState>>;
+  raceId?: number;
   timestamp: number;
 }
 
@@ -220,6 +221,7 @@ export interface RoomMeta {
   status: RoomStatus;
   courseId: number;
   courseSeed: number;
+  raceId?: number;
   createdAt: number;
 }
 

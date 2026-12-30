@@ -58,6 +58,8 @@ export class GameEngine {
   private shakeIntensity = 0;
   private runningMode: 'preview' | 'host' | 'guest' = 'preview';
   private guestLocalSeat: Seat = 'S';
+  private localHighlightSeat: Seat | null = null;
+  private expectedRaceId = 0;
   private suppressSelfFartUntil = 0;
   private suppressSelfSlapUntil = 0;
 
@@ -155,6 +157,16 @@ export class GameEngine {
     }
   }
 
+  public setLocalHighlightSeat(seat: Seat | null): void {
+    this.localHighlightSeat = seat;
+  }
+
+  public setExpectedRaceId(raceId: number): void {
+    this.expectedRaceId = raceId;
+    this.targetSnapshot = null;
+    this.lastAppliedFxSeq = -1;
+  }
+
   public resetRace(courseId: number, seedOverride?: number, playerOverrides?: Partial<Record<Seat, Partial<PlayerState>>>): void {
     this.loadCourse(courseId, seedOverride);
     this.raft = createInitialRaft(this.course);
@@ -170,7 +182,11 @@ export class GameEngine {
 
     this.syncCharacterColors();
     this.shakeIntensity = 0;
+    this.targetSnapshot = null;
+    this.lastSnapshotReceivedMs = 0;
     this.lastAppliedFxSeq = -1;
+    this.suppressSelfFartUntil = 0;
+    this.suppressSelfSlapUntil = 0;
     this.camPos.set(this.raft.x, 9.8, this.raft.z + 12.2);
     this.camLook.set(this.raft.x, 0.2, this.raft.z - 5.2);
     this.callbacks.onHudTick(this.raft, this.players, this.course);
@@ -346,6 +362,10 @@ export class GameEngine {
   }
 
   public applyNetworkSnapshot(snap: NetworkRaftSnapshot): void {
+    // Ignore stale snapshots left over from a previous race on Play Again
+    if (this.expectedRaceId > 0 && snap.raceId !== undefined && snap.raceId !== this.expectedRaceId) {
+      return;
+    }
     this.targetSnapshot = snap;
     this.lastSnapshotReceivedMs = performance.now();
 
@@ -519,6 +539,17 @@ export class GameEngine {
       rig.stunStars.visible = stunned;
       if (stunned) {
         rig.stunStars.rotation.y += dt * 7.0;
+      }
+
+      // Highlight local player clearly with pulsing ring + floating YOU chevron
+      const isMe = this.runningMode !== 'preview' && this.localHighlightSeat === seat && p.connected;
+      rig.youRing.visible = isMe;
+      rig.youMarker.visible = isMe;
+      if (isMe) {
+        const pulse = 1 + Math.sin(this.waterTime * 6.0) * 0.12;
+        rig.youRing.scale.setScalar(pulse);
+        rig.youRingMat.color.setHex(Math.sin(this.waterTime * 6.0) > 0 ? 0xffe047 : 0xffffff);
+        rig.youMarker.position.y = 1.66 + Math.sin(this.waterTime * 4.8) * 0.1;
       }
 
       // Kicking feet

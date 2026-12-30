@@ -41,6 +41,8 @@ class FartRaftApp {
   private guestBurstSeq = 0;
   private guestSlapSeq = 0;
   private guestMeterLockUntil = 0;
+  private activeRaceId = 0;
+  private endScreenTimer: number | null = null;
   private toastTimer: number | null = null;
   private alertTimer: number | null = null;
 
@@ -92,7 +94,7 @@ class FartRaftApp {
       onHudTick: (raft, players, course) => this.handleHudTick(raft, players, course),
       onNetTick: (raft, players, course) => {
         if (this.gameMode === 'online' && this.mp.isHost && this.screen === 'playing') {
-          this.mp.maybeBroadcastState(raft, players, course.preset.id, course.seed);
+          this.mp.maybeBroadcastState(raft, players, course.preset.id, course.seed, this.activeRaceId);
         }
       },
       onFinish: (time, raft, players) => this.handleRaceEnd('finished', time, raft, players),
@@ -156,7 +158,17 @@ class FartRaftApp {
     this.alertTimer = window.setTimeout(() => this.hudAlert.classList.add('hidden'), ms);
   }
 
+  private clearEndScreenTimer(): void {
+    if (this.endScreenTimer !== null) {
+      window.clearTimeout(this.endScreenTimer);
+      this.endScreenTimer = null;
+    }
+  }
+
   private showScreen(next: ScreenMode): void {
+    if (next !== 'ended') {
+      this.clearEndScreenTimer();
+    }
     this.screen = next;
     this.screenHome.classList.toggle('active', next === 'home');
     this.screenLobby.classList.toggle('active', next === 'lobby');
@@ -432,6 +444,8 @@ class FartRaftApp {
     this.selectedCourseId = courseId;
     this.selectedSeed = COURSE_PRESETS[courseId].seed;
     this.engine.setMode('host');
+    this.engine.setExpectedRaceId(0);
+    this.engine.setLocalHighlightSeat(null);
     this.engine.resetRace(this.selectedCourseId, this.selectedSeed);
     this.hudRoomBadge.textContent = 'LOCAL 4-CORNER';
     this.hudOnline.classList.add('hidden');
@@ -450,6 +464,9 @@ class FartRaftApp {
     if (!res.ok) {
       this.joinError.textContent = res.reason || 'Unable to join room.';
       return;
+    }
+    if (res.color) {
+      this.myColor = res.color;
     }
     this.gameMode = 'online';
     this.joinDrawer.classList.add('hidden');
@@ -471,10 +488,14 @@ class FartRaftApp {
       this.renderLobbyControls();
     }
 
-    if (meta.status === 'playing' && this.screen !== 'playing' && !this.mp.isHost) {
-      this.enterOnlineGameplayAsGuest();
-    } else if (meta.status === 'lobby' && this.screen === 'ended' && !this.mp.isHost) {
-      this.showScreen('lobby');
+    if (!this.mp.isHost) {
+      const incomingRaceId = meta.raceId ?? 0;
+      const isNewRace = incomingRaceId > 0 && incomingRaceId !== this.activeRaceId;
+      if (meta.status === 'playing' && (this.screen !== 'playing' || isNewRace)) {
+        this.enterOnlineGameplayAsGuest(incomingRaceId);
+      } else if (meta.status === 'lobby' && this.screen === 'ended') {
+        this.showScreen('lobby');
+      }
     }
   }
 
@@ -484,6 +505,23 @@ class FartRaftApp {
     if (mine) {
       this.mp.localSeat = mine.seat;
       this.myColor = mine.color;
+
+      // Resolve rare simultaneous color-pick race deterministically (earlier joiner keeps color)
+      const sorted = Object.values(members).sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id));
+      const claimed = new Set<PlayerColorKey>();
+      for (const m of sorted) {
+        if (m.id === this.mp.playerId) {
+          if (claimed.has(m.color)) {
+            const free = COLOR_ORDER.find((c) => !claimed.has(c));
+            if (free) {
+              this.myColor = free;
+              void this.mp.updateMyMember({ color: free });
+            }
+          }
+          break;
+        }
+        claimed.add(m.color);
+      }
     }
     if (this.screen === 'lobby') {
       this.renderLobbyControls();
@@ -512,16 +550,25 @@ class FartRaftApp {
     this.lobbySeedEl.textContent = String(this.selectedSeed);
     this.btnShuffleSeed.disabled = !this.mp.isHost;
 
-    // Color picker
+    // Color picker (strictly 1 unique color per player; taken colors locked)
+    const memberList = Object.values(this.members);
     this.lobbyColorPicker.innerHTML = '';
     for (const colorKey of COLOR_ORDER) {
       const def = PLAYER_COLORS[colorKey];
+      const occupant = memberList.find((m) => m.color === colorKey && m.id !== this.mp.playerId);
+      const isMine = this.myColor === colorKey && !occupant;
       const sw = document.createElement('button');
       sw.type = 'button';
-      sw.className = `color-swatch${this.myColor === colorKey ? ' active' : ''}`;
+      sw.className = `color-swatch${isMine ? ' active' : ''}${occupant ? ' taken' : ''}`;
       sw.style.background = def.hex;
-      sw.title = def.label;
+      sw.disabled = Boolean(occupant);
+      sw.title = occupant ? `${def.label} — taken by ${occupant.name}` : def.label;
+      sw.setAttribute('aria-label', sw.title);
+      if (occupant) {
+        sw.textContent = occupant.seat;
+      }
       sw.addEventListener('click', () => {
+        if (occupant) return;
         this.myColor = colorKey;
         void this.mp.updateMyMember({ color: colorKey });
         this.renderLobbyControls();
@@ -530,7 +577,6 @@ class FartRaftApp {
     }
 
     // Seat compass
-    const memberList = Object.values(this.members);
     document.querySelectorAll<HTMLButtonElement>('#lobby-seat-compass .seat-slot').forEach((btn) => {
       const seat = btn.dataset.seat as Seat;
       const occ = memberList.find((m) => m.seat === seat);
@@ -546,12 +592,13 @@ class FartRaftApp {
     this.lobbyRoster.innerHTML = '';
     for (const m of memberList.sort((a, b) => a.joinedAt - b.joinedAt)) {
       const c = PLAYER_COLORS[m.color];
+      const isMe = m.id === this.mp.playerId;
       const row = document.createElement('div');
-      row.className = 'roster-item';
+      row.className = `roster-item${isMe ? ' is-me' : ''}`;
       row.innerHTML = `
         <div class="roster-left">
           <span class="dot" style="background:${c.hex}"></span>
-          <span>${m.name}</span>
+          <span>${m.name}${isMe ? ' <em class="you-tag">YOU</em>' : ''}</span>
           ${m.isHost ? ICONS.crown : ''}
         </div>
         <span>${m.seat}</span>
@@ -588,24 +635,45 @@ class FartRaftApp {
     return overrides;
   }
 
+  private formatRoomBadge(code: string | null): string {
+    if (!code) return 'ONLINE';
+    return `<span class="room-prefix">ROOM </span>${code}`;
+  }
+
   private async startOnlineRace(): Promise<void> {
+    this.clearEndScreenTimer();
+    const raceId = Date.now();
+    this.activeRaceId = raceId;
     this.lastBurstSeqBySeat = { N: 0, E: 0, S: 0, W: 0 };
     this.lastSlapSeqBySeat = { N: 0, E: 0, S: 0, W: 0 };
-    await this.mp.hostClearInputs();
-    await this.mp.hostSetStatus('playing');
+    this.guestMeterLockUntil = 0;
+
     this.engine.setMode('host');
+    this.engine.setExpectedRaceId(raceId);
+    this.engine.setLocalHighlightSeat(this.mp.localSeat);
     this.engine.resetRace(this.selectedCourseId, this.selectedSeed, this.buildPlayerOverridesFromMembers());
-    this.hudRoomBadge.textContent = `ROOM ${this.mp.roomCode}`;
+
+    await this.mp.hostClearInputs();
+    // Write fresh playing snapshot FIRST so guests never read the previous race's sunk/finished state on Play Again!
+    await this.mp.hostWriteFreshState(this.engine.raft, this.engine.players, this.selectedCourseId, this.selectedSeed, raceId);
+    await this.mp.hostSetStatus('playing', raceId);
+
+    this.hudRoomBadge.innerHTML = this.formatRoomBadge(this.mp.roomCode);
     this.hudOnline.classList.remove('hidden');
     this.hudLocal.classList.add('hidden');
     this.showScreen('playing');
   }
 
-  private enterOnlineGameplayAsGuest(): void {
+  private enterOnlineGameplayAsGuest(raceId: number): void {
+    this.clearEndScreenTimer();
+    this.activeRaceId = raceId;
+    this.guestMeterLockUntil = 0;
     this.engine.setMode('guest');
     this.engine.setGuestLocalSeat(this.mp.localSeat);
+    this.engine.setLocalHighlightSeat(this.mp.localSeat);
+    this.engine.setExpectedRaceId(raceId);
     this.engine.resetRace(this.selectedCourseId, this.selectedSeed, this.buildPlayerOverridesFromMembers());
-    this.hudRoomBadge.textContent = `ROOM ${this.mp.roomCode}`;
+    this.hudRoomBadge.innerHTML = this.formatRoomBadge(this.mp.roomCode);
     this.hudOnline.classList.remove('hidden');
     this.hudLocal.classList.add('hidden');
     this.showScreen('playing');
@@ -752,20 +820,25 @@ class FartRaftApp {
 
     ranked.forEach((p, idx) => {
       const c = PLAYER_COLORS[p.color];
+      const isMe = this.gameMode === 'online' && p.id === this.mp.playerId;
       const row = document.createElement('div');
-      row.className = 'lb-row';
+      row.className = `lb-row${isMe ? ' is-me' : ''}`;
       row.innerHTML = `
         <div class="roster-left">
           <span>#${idx + 1}</span>
           <span class="dot" style="background:${c.hex}"></span>
-          <span>${p.name} (${p.seat})</span>
+          <span>${p.name} (${p.seat})${isMe ? ' <em class="you-tag">YOU</em>' : ''}</span>
         </div>
         <span>${p.slapsGiven} slaps · ${p.fartsFired} farts</span>
       `;
       lb.appendChild(row);
     });
 
-    window.setTimeout(() => this.showScreen('ended'), 750);
+    this.clearEndScreenTimer();
+    this.endScreenTimer = window.setTimeout(() => {
+      this.endScreenTimer = null;
+      this.showScreen('ended');
+    }, 650);
   }
 
   private buildWebInviteUrl(code: string): string {
