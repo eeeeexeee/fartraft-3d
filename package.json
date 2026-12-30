@@ -1,0 +1,29 @@
+{
+  "name": "fartraft-3d",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Multiplayer 3D low-poly river rafting party game built with Vite, TypeScript, Three.js, Firebase, and Capacitor.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "cap:sync": "npm run build && npx cap sync android",
+    "android:debug": "cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/app": "^6.0.3",
+    "@capacitor/core": "^6.2.4",
+    "@capacitor/share": "^6.0.4",
+    "firebase": "^11.10.0",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.4",
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.4.6"
+  }
+}

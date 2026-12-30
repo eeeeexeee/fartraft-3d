@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="description" content="FartRaft 3D — chaotic 4-player low-poly river rafting party game built with Three.js, Firebase, and Capacitor." />
+    <title>FartRaft 3D</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="game-canvas" aria-label="FartRaft 3D game canvas"></div>
+
+    <!-- Global floating corner utility buttons -->
+    <div class="global-controls">
+      <button id="btn-mute" class="icon-btn" type="button" aria-label="Toggle Sound" title="Toggle Sound"></button>
+    </div>
+
+    <!-- Toast notifications -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <!-- SCREEN 1: HOME -->
+    <section id="screen-home" class="screen active" aria-label="Home Screen">
+      <div class="home-inner">
+        <header class="hero-header">
+          <div id="mode-status-badge" class="status-badge"></div>
+          <h1 class="game-title">FartRaft <span>3D</span></h1>
+          <p class="game-subtitle">4 friends. 1 shaky raft. Pure gas propulsion.</p>
+        </header>
+
+        <div class="home-actions">
+          <button id="btn-host" class="btn btn-primary btn-lg" type="button">
+            Host Online Room
+          </button>
+          <button id="btn-join-open" class="btn btn-secondary btn-lg" type="button">
+            Join Room
+          </button>
+          <button id="btn-local" class="btn btn-accent btn-lg" type="button">
+            Local 4-Corner Test Mode
+          </button>
+        </div>
+
+        <div id="join-drawer" class="join-drawer hidden">
+          <div class="join-row">
+            <input id="input-join-code" class="code-input" type="text" maxlength="5" autocomplete="off" autocapitalize="characters" placeholder="CODE5" aria-label="5-character room code" />
+            <button id="btn-join-submit" class="btn btn-primary" type="button">Join</button>
+          </div>
+          <p id="join-error" class="form-error"></p>
+        </div>
+
+        <p class="home-hint">Deep links: <code>fartraft://join/CODE</code> · Tap for toot, hold to blast!</p>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: LOBBY -->
+    <section id="screen-lobby" class="screen" aria-label="Lobby Screen">
+      <div class="panel lobby-panel">
+        <div class="panel-top">
+          <button id="btn-lobby-back" class="btn-chip" type="button">← Back</button>
+          <div class="room-code-block">
+            <span class="micro-label">ROOM CODE</span>
+            <strong id="lobby-room-code" class="room-code-text">-----</strong>
+          </div>
+          <button id="btn-share-invite" class="btn-chip btn-share" type="button">
+            Share Invite
+          </button>
+        </div>
+
+        <div class="lobby-grid">
+          <div class="lobby-col">
+            <label class="field-label" for="input-player-name">Your Nickname</label>
+            <input id="input-player-name" class="text-input" type="text" maxlength="14" placeholder="Captain Toot" />
+
+            <div class="field-label">Pick Your Seat</div>
+            <div class="seat-compass" id="lobby-seat-compass">
+              <button class="seat-slot seat-n" data-seat="N" type="button"></button>
+              <button class="seat-slot seat-w" data-seat="W" type="button"></button>
+              <div class="raft-core">RAFT<br/><span>▲ FWD</span></div>
+              <button class="seat-slot seat-e" data-seat="E" type="button"></button>
+              <button class="seat-slot seat-s" data-seat="S" type="button"></button>
+            </div>
+
+            <div class="field-label">Character Color</div>
+            <div id="lobby-color-picker" class="color-picker"></div>
+          </div>
+
+          <div class="lobby-col">
+            <div class="field-label">Select River Course</div>
+            <div id="lobby-course-list" class="course-list"></div>
+            <div class="seed-row">
+              <span class="micro-label">COURSE SEED</span>
+              <code id="lobby-seed-label">1042</code>
+              <button id="btn-shuffle-seed" class="btn-mini" type="button">Shuffle</button>
+            </div>
+
+            <div class="field-label">Crew Roster (<span id="lobby-player-count">1</span>/4)</div>
+            <div id="lobby-roster" class="roster-list"></div>
+          </div>
+        </div>
+
+        <div class="lobby-footer">
+          <p id="lobby-wait-note" class="wait-note"></p>
+          <div class="lobby-footer-btns">
+            <button id="btn-start-solo" class="btn btn-secondary" type="button">Solo Test Start</button>
+            <button id="btn-start-race" class="btn btn-primary btn-lg" type="button">Start Race</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: GAMEPLAY HUD -->
+    <section id="screen-hud" class="screen hud-layer" aria-label="Gameplay HUD">
+      <div class="hud-top">
+        <div class="hud-top-left">
+          <button id="btn-hud-exit" class="hud-pill hud-exit-btn" type="button" aria-label="Leave race">✕</button>
+          <div id="hud-hearts" class="hud-hearts" aria-label="Raft health"></div>
+        </div>
+
+        <div class="hud-progress-wrap">
+          <div class="hud-progress-track">
+            <div id="hud-progress-fill" class="hud-progress-fill"></div>
+            <div id="hud-progress-marker" class="hud-progress-marker"></div>
+          </div>
+          <div class="hud-progress-meta">
+            <span id="hud-course-name">Sunlit Creek</span>
+            <span id="hud-timer">00.0s</span>
+          </div>
+        </div>
+
+        <div class="hud-top-right">
+          <div id="hud-room-badge" class="hud-pill">LOCAL</div>
+        </div>
+      </div>
+
+      <!-- Subtle floating status notice (Sputter / Slapped!) -->
+      <div id="hud-alert" class="hud-alert hidden"></div>
+
+      <!-- Online single-player bottom controls -->
+      <div id="hud-online-controls" class="hud-bottom-online hidden">
+        <div class="hud-corner-left">
+          <button id="btn-online-slap" class="action-btn slap-btn" type="button">
+            <span class="btn-icon" id="slap-icon-slot"></span>
+            <span class="btn-label">SLAP</span>
+            <span id="online-slap-cd" class="btn-sub">READY</span>
+          </button>
+        </div>
+
+        <div class="hud-center-meter">
+          <div class="gas-header">
+            <span id="online-seat-badge" class="seat-mini-pill">S · Bean</span>
+            <span id="online-gas-pct">100%</span>
+          </div>
+          <div class="meter-track">
+            <div id="online-gas-fill" class="meter-fill"></div>
+          </div>
+          <div class="charge-track">
+            <div id="online-charge-fill" class="charge-fill"></div>
+          </div>
+        </div>
+
+        <div class="hud-corner-right">
+          <button id="btn-online-fart" class="action-btn fart-btn" type="button">
+            <span class="btn-icon" id="fart-icon-slot"></span>
+            <span class="btn-label">FART</span>
+            <span id="online-fart-sub" class="btn-sub">HOLD</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Local 4-Corner Test Mode touch zones -->
+      <div id="hud-local-corners" class="local-corners hidden"></div>
+    </section>
+
+    <!-- SCREEN 4: END / VICTORY -->
+    <section id="screen-end" class="screen" aria-label="Race Results">
+      <div class="panel end-panel">
+        <div class="end-badge" id="end-badge">FINISH!</div>
+        <h2 id="end-title" class="end-title">River Conquered!</h2>
+        <div class="end-stats">
+          <div class="stat-box">
+            <span class="micro-label" id="end-primary-label">FINISH TIME</span>
+            <strong id="end-primary-value">00.0s</strong>
+          </div>
+          <div class="stat-box">
+            <span class="micro-label">HP LEFT</span>
+            <strong id="end-hp-value">4 / 4</strong>
+          </div>
+          <div class="stat-box">
+            <span class="micro-label">COURSE</span>
+            <strong id="end-course-value">Sunlit Creek</strong>
+          </div>
+        </div>
+
+        <div class="field-label">Slap Leaderboard</div>
+        <div id="end-leaderboard" class="leaderboard"></div>
+
+        <div class="end-actions">
+          <button id="btn-end-home" class="btn btn-secondary" type="button">Main Menu</button>
+          <button id="btn-play-again" class="btn btn-primary btn-lg" type="button">Play Again</button>
+        </div>
+      </div>
+    </section>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
